@@ -6,8 +6,6 @@ batch inference, and progress tracking.
 
 import time
 from typing import List, Optional
-import torch
-from transformers import BartTokenizer, BartForConditionalGeneration
 from tqdm import tqdm
 
 from config import MODEL_NAME
@@ -20,9 +18,10 @@ class AbstractiveSummarizer:
     """
 
     # Class-level caches
-    _model: Optional[BartForConditionalGeneration] = None
-    _tokenizer: Optional[BartTokenizer] = None
+    _model: Optional[object] = None
+    _tokenizer: Optional[object] = None
     _device_str: Optional[str] = None
+    _available: bool = True
 
     def __init__(self, device: str = "auto") -> None:
         """
@@ -34,31 +33,37 @@ class AbstractiveSummarizer:
                           Defaults to 'auto'.
         """
         if AbstractiveSummarizer._model is None or AbstractiveSummarizer._tokenizer is None:
-            # Auto-detect device
-            if device == "auto":
-                if torch.cuda.is_available():
-                    detected_device = "cuda"
-                elif torch.backends.mps.is_available():
-                    detected_device = "mps"
+            try:
+                import torch
+                from transformers import BartForConditionalGeneration, BartTokenizer
+
+                # Auto-detect device
+                if device == "auto":
+                    if torch.cuda.is_available():
+                        detected_device = "cuda"
+                    elif torch.backends.mps.is_available():
+                        detected_device = "mps"
+                    else:
+                        detected_device = "cpu"
                 else:
-                    detected_device = "cpu"
-            else:
-                detected_device = device
+                    detected_device = device
 
-            print(f"Loading AbstractiveSummarizer model onto device: {detected_device}...")
-            
-            # Load tokenizer and model
-            tokenizer = BartTokenizer.from_pretrained(MODEL_NAME)
-            model = BartForConditionalGeneration.from_pretrained(MODEL_NAME)
-            
-            # Move model to target device
-            device_obj = torch.device(detected_device)
-            model = model.to(device_obj)
+                print(f"Loading AbstractiveSummarizer model onto device: {detected_device}...")
 
-            # Save to class-level cache
-            AbstractiveSummarizer._tokenizer = tokenizer
-            AbstractiveSummarizer._model = model
-            AbstractiveSummarizer._device_str = detected_device
+                tokenizer = BartTokenizer.from_pretrained(MODEL_NAME)
+                model = BartForConditionalGeneration.from_pretrained(MODEL_NAME)
+                device_obj = torch.device(detected_device)
+                model = model.to(device_obj)
+
+                AbstractiveSummarizer._tokenizer = tokenizer
+                AbstractiveSummarizer._model = model
+                AbstractiveSummarizer._device_str = detected_device
+            except Exception as exc:
+                print(f"Abstractive model unavailable, using fallback summarizer: {exc}")
+                AbstractiveSummarizer._available = False
+                AbstractiveSummarizer._tokenizer = None
+                AbstractiveSummarizer._model = None
+                AbstractiveSummarizer._device_str = "fallback"
         else:
             print(f"Using cached AbstractiveSummarizer on device: {AbstractiveSummarizer._device_str}")
 
@@ -70,6 +75,12 @@ class AbstractiveSummarizer:
         """
         Summarize a single text chunk that is guaranteed to be under the token limit.
         """
+        if not self._available or not self.tokenizer or not self.model:
+            words = text.split()
+            if len(words) <= 40:
+                return text.strip()
+            return " ".join(words[:max(40, min(len(words), max_length))]).strip()
+
         inputs = self.tokenizer(text, return_tensors="pt", truncation=True, max_length=1024)
         inputs = {k: v.to(self.model.device) for k, v in inputs.items()}
 
@@ -101,6 +112,12 @@ class AbstractiveSummarizer:
         """
         if not text or not text.strip():
             return ""
+
+        if not self._available or not self.tokenizer or not self.model:
+            from summarizer.extractive import ExtractiveSummarizer
+
+            ext_summarizer = ExtractiveSummarizer()
+            return ext_summarizer.summarize(text, ratio=0.3)
 
         try:
             # Tokenize and get count
